@@ -5,28 +5,28 @@ from starlette.responses import HTMLResponse, JSONResponse
 
 mcp = FastMCP('logistics_revenue_mcp', host='0.0.0.0', port=int(os.getenv('PORT','8000')), stateless_http=True, json_response=True)
 # Sample tracking records transcribed from the supplied table.
-# TRK1001 has no ETA in the source; do not invent one.
+# 2002001 has no ETA in the source; do not invent one.
 TRACKING_DATA = [
-    ('TRK1001', '123456', None),
-    ('TRK1002', '123457', 'Monday'),
-    ('TRK1003', '123458', 'Tuesday'),
-    ('TRK1004', '123459', 'Wednesday'),
-    ('TRK1005', '123460', 'Thursday'),
-    ('TRK1006', '123461', 'Friday'),
-    ('TRK1007', '123462', 'Saturday'),
-    ('TRK1008', '123463', 'Sunday'),
-    ('TRK1009', '123464', 'Monday'),
-    ('TRK1010', '123465', 'Tuesday'),
-    ('TRK1011', '123466', 'Wednesday'),
-    ('TRK1012', '123467', 'Thursday'),
-    ('TRK1013', '123468', 'Friday'),
-    ('TRK1014', '123469', 'Saturday'),
-    ('TRK1015', '123470', 'Sunday'),
-    ('TRK1016', '123471', 'Monday'),
-    ('TRK1017', '123472', 'Tuesday'),
-    ('TRK1018', '123473', 'Wednesday'),
-    ('TRK1019', '123474', 'Thursday'),
-    ('TRK1020', '123475', 'Friday'),
+    ('2002001', '123456', None),
+    ('2002002', '123457', 'Monday'),
+    ('2002003', '123458', 'Tuesday'),
+    ('2002004', '123459', 'Wednesday'),
+    ('2002005', '123460', 'Thursday'),
+    ('2002006', '123461', 'Friday'),
+    ('2002007', '123462', 'Saturday'),
+    ('2002008', '123463', 'Sunday'),
+    ('2002009', '123464', 'Monday'),
+    ('2002010', '123465', 'Tuesday'),
+    ('2002011', '123466', 'Wednesday'),
+    ('2002012', '123467', 'Thursday'),
+    ('2002013', '123468', 'Friday'),
+    ('2002014', '123469', 'Saturday'),
+    ('2002015', '123470', 'Sunday'),
+    ('2002016', '123471', 'Monday'),
+    ('2002017', '123472', 'Tuesday'),
+    ('2002018', '123473', 'Wednesday'),
+    ('2002019', '123474', 'Thursday'),
+    ('2002020', '123475', 'Friday'),
 ]
 WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 # Status, location and price are illustrative demo defaults, not source data.
