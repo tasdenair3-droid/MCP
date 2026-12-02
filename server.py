@@ -4,7 +4,43 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse
 
 mcp = FastMCP('logistics_revenue_mcp', host='0.0.0.0', port=int(os.getenv('PORT','8000')), stateless_http=True, json_response=True)
-shipments={'TRK1001':{'status':'In transit','location':'Regional distribution hub','eta':'Friday','expedited_eta':'Thursday','price_cents':999,'pin':'123456','upgraded':False}}
+# Sample tracking records transcribed from the supplied table.
+# TRK1001 has no ETA in the source; do not invent one.
+TRACKING_DATA = [
+    ('TRK1001', '123456', None),
+    ('TRK1002', '123457', 'Monday'),
+    ('TRK1003', '123458', 'Tuesday'),
+    ('TRK1004', '123459', 'Wednesday'),
+    ('TRK1005', '123460', 'Thursday'),
+    ('TRK1006', '123461', 'Friday'),
+    ('TRK1007', '123462', 'Saturday'),
+    ('TRK1008', '123463', 'Sunday'),
+    ('TRK1009', '123464', 'Monday'),
+    ('TRK1010', '123465', 'Tuesday'),
+    ('TRK1011', '123466', 'Wednesday'),
+    ('TRK1012', '123467', 'Thursday'),
+    ('TRK1013', '123468', 'Friday'),
+    ('TRK1014', '123469', 'Saturday'),
+    ('TRK1015', '123470', 'Sunday'),
+    ('TRK1016', '123471', 'Monday'),
+    ('TRK1017', '123472', 'Tuesday'),
+    ('TRK1018', '123473', 'Wednesday'),
+    ('TRK1019', '123474', 'Thursday'),
+    ('TRK1020', '123475', 'Friday'),
+]
+WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+# Status, location and price are illustrative demo defaults, not source data.
+# For known ETAs, assume a one-day-earlier upgrade is available in this demo.
+shipments = {
+    tracking: {
+        'pin': pin, 'eta': eta, 'status': 'In transit',
+        'location': 'Regional distribution hub',
+        'expedited_eta': WEEKDAYS[(WEEKDAYS.index(eta)-1) % 7] if eta else None,
+        'price_cents': 999, 'upgraded': False,
+    }
+    for tracking, pin, eta in TRACKING_DATA
+}
+
 sessions={}
 orders={}
 notifications={}
@@ -40,7 +76,7 @@ def check_expedited_delivery(tracking_number:str, session_token:str)->dict:
     """Check availability and authoritative price of the delivery upgrade."""
     if not authorized(session_token,tracking_number): return error('Verification required')
     s=shipments[tracking_number]
-    return {'ok':True,'eligible':not s['upgraded'],'delivery_eta':s['expedited_eta'],'price_cents':s['price_cents'],'currency':'USD'}
+    return {'ok':True,'eligible':bool(s['expedited_eta']) and not s['upgraded'],'delivery_eta':s['expedited_eta'],'price_cents':s['price_cents'],'currency':'USD'}
 
 @mcp.tool()
 def generate_payment_link(tracking_number:str, session_token:str, customer_accepted:bool)->dict:
@@ -48,6 +84,7 @@ def generate_payment_link(tracking_number:str, session_token:str, customer_accep
     if not authorized(session_token,tracking_number): return error('Verification required')
     if not customer_accepted: return error('Explicit customer acceptance required')
     if shipments[tracking_number]['upgraded']: return error('Already upgraded')
+    if not shipments[tracking_number]['expedited_eta']: return error('No expedited delivery available')
     existing=next((k for k,v in orders.items() if v['tracking_number']==tracking_number),None)
     oid=existing or secrets.token_urlsafe(18)
     if not existing: orders[oid]={'tracking_number':tracking_number,'amount_cents':shipments[tracking_number]['price_cents'],'status':'pending'}
