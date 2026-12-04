@@ -48,7 +48,16 @@ BASE=(os.getenv('PUBLIC_BASE_URL') or os.getenv('RENDER_EXTERNAL_URL') or 'http:
 
 @mcp.custom_route('/health', methods=['GET'])
 async def health(request: Request):
-    return JSONResponse({'status':'ok','mode':'demo'})
+    return JSONResponse({'status':'ok','mode':'demo','version':'4'})
+
+def normalize_tracking(value: str) -> str:
+    value = re.sub(r'[\s-]+', '', value).upper()
+    if re.fullmatch(r'10(?:0[1-9]|1[0-9]|20)', value):
+        value = 'TRK' + value
+    return value
+
+def normalize_pin(value: str) -> str:
+    return re.sub(r'[\s-]+', '', value)
 
 def authorized(token, tracking_number):
     s=sessions.get(token)
@@ -59,14 +68,18 @@ def error(message): return {'ok':False,'error':message}
 @mcp.tool()
 def verify_customer(tracking_number:str, verification_pin:str)->dict:
     """Verify a demo customer using tracking number and demo PIN. Returns a short-lived session token."""
+    tracking_number = normalize_tracking(tracking_number)
+    verification_pin = normalize_pin(verification_pin)
+    if not re.fullmatch(r'[0-9]{6}', verification_pin): return error('Verification failed; use human fallback.')
     s=shipments.get(tracking_number)
     if not s or not hmac.compare_digest(s['pin'],verification_pin): return error('Verification failed; use human fallback.')
     token=secrets.token_urlsafe(24); sessions[token]=(tracking_number,time.time()+1800)
-    return {'ok':True,'session_token':token,'expires_in_seconds':1800}
+    return {'ok':True,'session_token':token,'expires_in_seconds':1800,'tracking_number':tracking_number}
 
 @mcp.tool()
 def track_package(tracking_number:str, session_token:str)->dict:
     """Retrieve shipment status, location and current delivery ETA after verification."""
+    tracking_number = normalize_tracking(tracking_number)
     if not authorized(session_token,tracking_number): return error('Verification required')
     s=shipments[tracking_number]
     return {'ok':True,'tracking_number':tracking_number,**{k:s[k] for k in ('status','location','eta')}}
@@ -74,6 +87,7 @@ def track_package(tracking_number:str, session_token:str)->dict:
 @mcp.tool()
 def check_expedited_delivery(tracking_number:str, session_token:str)->dict:
     """Check availability and authoritative price of the delivery upgrade."""
+    tracking_number = normalize_tracking(tracking_number)
     if not authorized(session_token,tracking_number): return error('Verification required')
     s=shipments[tracking_number]
     return {'ok':True,'eligible':bool(s['expedited_eta']) and not s['upgraded'],'delivery_eta':s['expedited_eta'],'price_cents':s['price_cents'],'currency':'USD'}
@@ -81,6 +95,7 @@ def check_expedited_delivery(tracking_number:str, session_token:str)->dict:
 @mcp.tool()
 def generate_payment_link(tracking_number:str, session_token:str, customer_accepted:bool, customer_email:str, email_confirmed:bool)->dict:
     """After explicit acceptance and verbal email confirmation, create a demo payment link and email payload. Call webex-email-message separately with the returned email fields. Never collect card details."""
+    tracking_number = normalize_tracking(tracking_number)
     if not authorized(session_token,tracking_number): return error('Verification required')
     if not customer_accepted: return error('Explicit customer acceptance required')
     if shipments[tracking_number]['upgraded']: return error('Already upgraded')
@@ -114,6 +129,7 @@ async def demo_pay(request:Request):
 @mcp.tool()
 def verify_payment(tracking_number:str, session_token:str, payment_id:str)->dict:
     """Check payment status in the backend, not from the caller's statement."""
+    tracking_number = normalize_tracking(tracking_number)
     if not authorized(session_token,tracking_number): return error('Verification required')
     o=orders.get(payment_id)
     if not o or o['tracking_number']!=tracking_number: return error('Invalid payment')
@@ -122,6 +138,7 @@ def verify_payment(tracking_number:str, session_token:str, payment_id:str)->dict
 @mcp.tool()
 def confirm_delivery_upgrade(tracking_number:str, session_token:str, payment_id:str)->dict:
     """Fulfill a verified paid upgrade and record simulated revenue exactly once."""
+    tracking_number = normalize_tracking(tracking_number)
     p=verify_payment(tracking_number,session_token,payment_id)
     if not p.get('paid'): return error('Verified payment required')
     o=orders[payment_id]; s=shipments[tracking_number]
@@ -133,6 +150,7 @@ def confirm_delivery_upgrade(tracking_number:str, session_token:str, payment_id:
 @mcp.tool()
 def send_confirmation(tracking_number:str, session_token:str, payment_id:str)->dict:
     """Prepare confirmation email only after fulfillment. Invoke native webex-email-message separately. This tool does not send email."""
+    tracking_number = normalize_tracking(tracking_number)
     if not authorized(session_token,tracking_number): return error('Verification required')
     o=orders.get(payment_id)
     if not o or o['tracking_number']!=tracking_number or o['status']!='fulfilled': return error('Fulfillment required')
