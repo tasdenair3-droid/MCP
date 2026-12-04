@@ -48,7 +48,7 @@ BASE=(os.getenv('PUBLIC_BASE_URL') or os.getenv('RENDER_EXTERNAL_URL') or 'http:
 
 @mcp.custom_route('/health', methods=['GET'])
 async def health(request: Request):
-    return JSONResponse({'status':'ok','mode':'demo','version':'4'})
+    return JSONResponse({'status':'ok','mode':'demo','version':'5'})
 
 def normalize_tracking(value: str) -> str:
     value = re.sub(r'[\s-]+', '', value).upper()
@@ -92,16 +92,40 @@ def check_expedited_delivery(tracking_number:str, session_token:str)->dict:
     s=shipments[tracking_number]
     return {'ok':True,'eligible':bool(s['expedited_eta']) and not s['upgraded'],'delivery_eta':s['expedited_eta'],'price_cents':s['price_cents'],'currency':'USD'}
 
+def explicit_yes(value):
+    return value is True or (isinstance(value, str) and value.strip().lower() in ('true', 'yes'))
+
+def normalize_email(value):
+    if not isinstance(value, str): return ''
+    value = value.strip()
+    if '\r' in value or '\n' in value: return ''
+    value = re.sub(r'\s+at\s+', '@', value, flags=re.I)
+    value = re.sub(r'\s+dot\s+', '.', value, flags=re.I)
+    value = re.sub(r'\s*([@.])\s*', r'\1', value)
+    if '@' in value:
+        local, domain = value.rsplit('@', 1)
+        value = local + '@' + domain.lower()
+    return value
+
+def payment_error(code, message, recovery):
+    return {'ok': False, 'error_code': code, 'error': message,
+            'recovery_instruction': recovery, 'payment_created': False}
+
 @mcp.tool()
-def generate_payment_link(tracking_number:str, session_token:str, customer_accepted:bool, customer_email:str, email_confirmed:bool)->dict:
-    """After explicit acceptance and verbal email confirmation, create a demo payment link and email payload. Call webex-email-message separately with the returned email fields. Never collect card details."""
+def generate_payment_link(tracking_number:str, session_token:str, customer_accepted:bool | str | None=None, customer_email:str | None=None, email_confirmed:bool | str | None=None)->dict:
+    """Supply all five fields: tracking_number, session_token, customer_accepted=true after consent, customer_email=actual confirmed address, email_confirmed=true after explicit confirmation. Missing fields return recovery instructions, never create a payment. Send returned email via webex-email-message separately."""
     tracking_number = normalize_tracking(tracking_number)
     if not authorized(session_token,tracking_number): return error('Verification required')
-    if not customer_accepted: return error('Explicit customer acceptance required')
+    if not explicit_yes(customer_accepted): return payment_error('CONSENT_REQUIRED','Explicit customer acceptance required','Obtain upgrade consent and retry with all five fields.')
     if shipments[tracking_number]['upgraded']: return error('Already upgraded')
     if not shipments[tracking_number]['expedited_eta']: return error('No expedited delivery available')
-    customer_email=customer_email.strip()
-    if not email_confirmed or len(customer_email)>254 or not re.fullmatch(r'[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+',customer_email): return error('Confirmed valid email address required')
+    if not customer_email or not customer_email.strip():
+        return payment_error('EMAIL_MISSING','Customer email address missing','Ask for a working email, read it back, obtain confirmation and retry with all five fields.')
+    customer_email=normalize_email(customer_email)
+    if len(customer_email)>254 or not re.fullmatch(r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+",customer_email) or '..' in customer_email or customer_email.startswith('.') or customer_email.split('@')[0].endswith('.') or len(customer_email.split('@')[0])>64 or any(not label or len(label)>63 or label.startswith('-') or label.endswith('-') for label in customer_email.split('@')[-1].split('.')):
+        return payment_error('EMAIL_INVALID','Invalid email address format','Recapture and confirm the complete email address, then retry with all five fields.')
+    if not explicit_yes(email_confirmed):
+        return payment_error('EMAIL_CONFIRMATION_REQUIRED','Explicit email confirmation missing','Read back the normalized email, wait for explicit confirmation and retry with email_confirmed=true and all other fields.')
     existing=next((k for k,v in orders.items() if v['tracking_number']==tracking_number),None)
     oid=existing or secrets.token_urlsafe(18)
     s=shipments[tracking_number]
