@@ -1,4 +1,7 @@
-import os, secrets, time, hmac, re
+import os, secrets, time, hmac, re, logging
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("logistics.v6")
 from mcp.server.fastmcp import FastMCP
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse
@@ -48,7 +51,7 @@ BASE=(os.getenv('PUBLIC_BASE_URL') or os.getenv('RENDER_EXTERNAL_URL') or 'http:
 
 @mcp.custom_route('/health', methods=['GET'])
 async def health(request: Request):
-    return JSONResponse({'status':'ok','mode':'demo','version':'5'})
+    return JSONResponse({'status':'ok','mode':'demo','version':'6'})
 
 def normalize_tracking(value: str) -> str:
     value = re.sub(r'[\s-]+', '', value).upper()
@@ -61,7 +64,7 @@ def normalize_pin(value: str) -> str:
 
 def authorized(token, tracking_number):
     s=sessions.get(token)
-    return bool(s and s[0]==tracking_number and s[1]>time.time())
+    return bool(s and s['tracking_number']==tracking_number and s['expires_at']>time.time())
 
 def error(message): return {'ok':False,'error':message}
 
@@ -73,7 +76,7 @@ def verify_customer(tracking_number:str, verification_pin:str)->dict:
     if not re.fullmatch(r'[0-9]{6}', verification_pin): return error('Verification failed; use human fallback.')
     s=shipments.get(tracking_number)
     if not s or not hmac.compare_digest(s['pin'],verification_pin): return error('Verification failed; use human fallback.')
-    token=secrets.token_urlsafe(24); sessions[token]=(tracking_number,time.time()+1800)
+    token=secrets.token_urlsafe(24); sessions[token]={'tracking_number':tracking_number,'expires_at':time.time()+1800,'customer_email':None}
     return {'ok':True,'session_token':token,'expires_in_seconds':1800,'tracking_number':tracking_number}
 
 @mcp.tool()
@@ -108,24 +111,42 @@ def normalize_email(value):
     return value
 
 def payment_error(code, message, recovery):
+    logger.warning('validation_failed code=%s field=%s', code, {'EMAIL_MISSING':'customer_email','EMAIL_INVALID':'customer_email','EMAIL_CONFIRMATION_REQUIRED':'email_confirmed','EMAIL_NOT_SAVED':'session.customer_email','CONSENT_REQUIRED':'customer_accepted','EMAIL_CONFLICT':'customer_email'}.get(code,'unknown'))
     return {'ok': False, 'error_code': code, 'error': message,
             'recovery_instruction': recovery, 'payment_created': False}
 
 @mcp.tool()
-def generate_payment_link(tracking_number:str, session_token:str, customer_accepted:bool | str | None=None, customer_email:str | None=None, email_confirmed:bool | str | None=None)->dict:
-    """Supply all five fields: tracking_number, session_token, customer_accepted=true after consent, customer_email=actual confirmed address, email_confirmed=true after explicit confirmation. Missing fields return recovery instructions, never create a payment. Send returned email via webex-email-message separately."""
-    tracking_number = normalize_tracking(tracking_number)
+def capture_customer_email(tracking_number:str, session_token:str, customer_email:str, email_confirmed:bool)->dict:
+    """Required step after reading back the normalized address and receiving explicit confirmation. Supply all four required fields. Stores email in authenticated session; never sends email."""
+    tracking_number=normalize_tracking(tracking_number)
     if not authorized(session_token,tracking_number): return error('Verification required')
-    if not explicit_yes(customer_accepted): return payment_error('CONSENT_REQUIRED','Explicit customer acceptance required','Obtain upgrade consent and retry with all five fields.')
-    if shipments[tracking_number]['upgraded']: return error('Already upgraded')
-    if not shipments[tracking_number]['expedited_eta']: return error('No expedited delivery available')
+    # Clear stale confirmation on a failed recapture.
+    sessions[session_token]['customer_email']=None
     if not customer_email or not customer_email.strip():
-        return payment_error('EMAIL_MISSING','Customer email address missing','Ask for a working email, read it back, obtain confirmation and retry with all five fields.')
+        return payment_error('EMAIL_MISSING','Customer email address missing','Ask for a working email, read it back, obtain confirmation and retry capture_customer_email with all four fields.')
     customer_email=normalize_email(customer_email)
     if len(customer_email)>254 or not re.fullmatch(r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+",customer_email) or '..' in customer_email or customer_email.startswith('.') or customer_email.split('@')[0].endswith('.') or len(customer_email.split('@')[0])>64 or any(not label or len(label)>63 or label.startswith('-') or label.endswith('-') for label in customer_email.split('@')[-1].split('.')):
-        return payment_error('EMAIL_INVALID','Invalid email address format','Recapture and confirm the complete email address, then retry with all five fields.')
+        return payment_error('EMAIL_INVALID','Invalid email address format','Recapture and confirm the complete email address, then retry capture_customer_email with all four fields.')
     if not explicit_yes(email_confirmed):
-        return payment_error('EMAIL_CONFIRMATION_REQUIRED','Explicit email confirmation missing','Read back the normalized email, wait for explicit confirmation and retry with email_confirmed=true and all other fields.')
+        return payment_error('EMAIL_CONFIRMATION_REQUIRED','Explicit email confirmation missing','Read back the normalized email, wait for explicit confirmation and retry capture_customer_email with email_confirmed=true and all other fields.')
+    existing=next((v for v in orders.values() if v['tracking_number']==tracking_number),None)
+    if existing and existing['customer_email'] != customer_email:
+        return payment_error('EMAIL_CONFLICT','Existing payment uses a different email','Escalate; do not create a second payment.')
+    sessions[session_token]['customer_email']=customer_email
+    logger.info('capture_customer_email success')
+    return {'ok':True,'email_saved':True,'customer_email':customer_email,'email_confirmed':True,'next_action':'generate_payment_link'}
+
+@mcp.tool()
+def generate_payment_link(tracking_number:str, session_token:str, customer_accepted:bool)->dict:
+    """Requires successful capture_customer_email in the same authenticated session and explicit upgrade consent. Only three input fields; retrieves confirmed email from session storage. Returns email payload for webex-email-message."""
+    tracking_number=normalize_tracking(tracking_number)
+    if not authorized(session_token,tracking_number): return error('Verification required')
+    if not explicit_yes(customer_accepted): return payment_error('CONSENT_REQUIRED','Explicit customer acceptance required','Obtain consent and retry generate_payment_link.')
+    customer_email=sessions[session_token]['customer_email']
+    if not customer_email:
+        return payment_error('EMAIL_NOT_SAVED','No confirmed email in session','Call capture_customer_email with all four required fields and wait for email_saved=true before retrying.')
+    if shipments[tracking_number]['upgraded']: return error('Already upgraded')
+    if not shipments[tracking_number]['expedited_eta']: return error('No expedited delivery available')
     existing=next((k for k,v in orders.items() if v['tracking_number']==tracking_number),None)
     oid=existing or secrets.token_urlsafe(18)
     s=shipments[tracking_number]
@@ -134,6 +155,7 @@ def generate_payment_link(tracking_number:str, session_token:str, customer_accep
     o=orders[oid]
     if o['customer_email'] != customer_email: return error('Existing payment uses a different email; escalate for assistance')
     if o['status'] != 'pending': return error('Payment already completed; verify existing payment')
+    logger.info('generate_payment_link success reused=%s', bool(existing))
     url=f'{BASE}/demo-pay/{oid}'
     body=(f"Dear Customer,\n\nYour package {tracking_number} is eligible for expedited delivery.\n"
           f"Original delivery: {o['original_eta']}\nProposed delivery: {o['expedited_eta']}\n"

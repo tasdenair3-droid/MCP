@@ -1,0 +1,19 @@
+stub SDK registration
+test_full_workflow (__main__.Workflow.test_full_workflow) ... WARNING:logistics.v6:validation_failed code=EMAIL_NOT_SAVED field=session.customer_email
+WARNING:logistics.v6:validation_failed code=EMAIL_MISSING field=customer_email
+WARNING:logistics.v6:validation_failed code=EMAIL_INVALID field=customer_email
+WARNING:logistics.v6:validation_failed code=EMAIL_CONFIRMATION_REQUIRED field=email_confirmed
+INFO:logistics.v6:capture_customer_email success
+WARNING:logistics.v6:validation_failed code=CONSENT_REQUIRED field=customer_accepted
+WARNING:logistics.v6:validation_failed code=EMAIL_NOT_SAVED field=session.customer_email
+INFO:logistics.v6:generate_payment_link success reused=False
+INFO:logistics.v6:generate_payment_link success reused=True
+WARNING:logistics.v6:validation_failed code=EMAIL_CONFLICT field=customer_email
+INFO:logistics.v6:capture_customer_email success
+ok
+test_schema_signatures (__main__.Workflow.test_schema_signatures) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.002s
+
+OK
