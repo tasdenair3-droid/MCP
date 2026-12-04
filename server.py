@@ -1,32 +1,32 @@
-import os, secrets, time, hmac
+import os, secrets, time, hmac, re
 from mcp.server.fastmcp import FastMCP
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse
 
 mcp = FastMCP('logistics_revenue_mcp', host='0.0.0.0', port=int(os.getenv('PORT','8000')), stateless_http=True, json_response=True)
 # Sample tracking records transcribed from the supplied table.
-# 2002001 has no ETA in the source; do not invent one.
+# TRK1001 has no ETA in the source; do not invent one.
 TRACKING_DATA = [
-    ('2002001', '123456', None),
-    ('2002002', '123457', 'Monday'),
-    ('2002003', '123458', 'Tuesday'),
-    ('2002004', '123459', 'Wednesday'),
-    ('2002005', '123460', 'Thursday'),
-    ('2002006', '123461', 'Friday'),
-    ('2002007', '123462', 'Saturday'),
-    ('2002008', '123463', 'Sunday'),
-    ('2002009', '123464', 'Monday'),
-    ('2002010', '123465', 'Tuesday'),
-    ('2002011', '123466', 'Wednesday'),
-    ('2002012', '123467', 'Thursday'),
-    ('2002013', '123468', 'Friday'),
-    ('2002014', '123469', 'Saturday'),
-    ('2002015', '123470', 'Sunday'),
-    ('2002016', '123471', 'Monday'),
-    ('2002017', '123472', 'Tuesday'),
-    ('2002018', '123473', 'Wednesday'),
-    ('2002019', '123474', 'Thursday'),
-    ('2002020', '123475', 'Friday'),
+    ('TRK1001', '123456', None),
+    ('TRK1002', '123457', 'Monday'),
+    ('TRK1003', '123458', 'Tuesday'),
+    ('TRK1004', '123459', 'Wednesday'),
+    ('TRK1005', '123460', 'Thursday'),
+    ('TRK1006', '123461', 'Friday'),
+    ('TRK1007', '123462', 'Saturday'),
+    ('TRK1008', '123463', 'Sunday'),
+    ('TRK1009', '123464', 'Monday'),
+    ('TRK1010', '123465', 'Tuesday'),
+    ('TRK1011', '123466', 'Wednesday'),
+    ('TRK1012', '123467', 'Thursday'),
+    ('TRK1013', '123468', 'Friday'),
+    ('TRK1014', '123469', 'Saturday'),
+    ('TRK1015', '123470', 'Sunday'),
+    ('TRK1016', '123471', 'Monday'),
+    ('TRK1017', '123472', 'Tuesday'),
+    ('TRK1018', '123473', 'Wednesday'),
+    ('TRK1019', '123474', 'Thursday'),
+    ('TRK1020', '123475', 'Friday'),
 ]
 WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 # Status, location and price are illustrative demo defaults, not source data.
@@ -79,16 +79,28 @@ def check_expedited_delivery(tracking_number:str, session_token:str)->dict:
     return {'ok':True,'eligible':bool(s['expedited_eta']) and not s['upgraded'],'delivery_eta':s['expedited_eta'],'price_cents':s['price_cents'],'currency':'USD'}
 
 @mcp.tool()
-def generate_payment_link(tracking_number:str, session_token:str, customer_accepted:bool)->dict:
-    """After explicit customer acceptance, create a simulated payment link. Never collect card details."""
+def generate_payment_link(tracking_number:str, session_token:str, customer_accepted:bool, customer_email:str, email_confirmed:bool)->dict:
+    """After explicit acceptance and verbal email confirmation, create a demo payment link and email payload. Call webex-email-message separately with the returned email fields. Never collect card details."""
     if not authorized(session_token,tracking_number): return error('Verification required')
     if not customer_accepted: return error('Explicit customer acceptance required')
     if shipments[tracking_number]['upgraded']: return error('Already upgraded')
     if not shipments[tracking_number]['expedited_eta']: return error('No expedited delivery available')
+    customer_email=customer_email.strip()
+    if not email_confirmed or len(customer_email)>254 or not re.fullmatch(r'[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+',customer_email): return error('Confirmed valid email address required')
     existing=next((k for k,v in orders.items() if v['tracking_number']==tracking_number),None)
     oid=existing or secrets.token_urlsafe(18)
-    if not existing: orders[oid]={'tracking_number':tracking_number,'amount_cents':shipments[tracking_number]['price_cents'],'status':'pending'}
-    return {'ok':True,'payment_id':oid,'payment_url':f'{BASE}/demo-pay/{oid}','amount_cents':orders[oid]['amount_cents'],'currency':'USD','simulated':True}
+    s=shipments[tracking_number]
+    if not existing:
+        orders[oid]={'tracking_number':tracking_number,'amount_cents':s['price_cents'],'status':'pending','customer_email':customer_email,'original_eta':s['eta'],'expedited_eta':s['expedited_eta']}
+    o=orders[oid]
+    if o['customer_email'] != customer_email: return error('Existing payment uses a different email; escalate for assistance')
+    if o['status'] != 'pending': return error('Payment already completed; verify existing payment')
+    url=f'{BASE}/demo-pay/{oid}'
+    body=(f"Dear Customer,\n\nYour package {tracking_number} is eligible for expedited delivery.\n"
+          f"Original delivery: {o['original_eta']}\nProposed delivery: {o['expedited_eta']}\n"
+          f"Upgrade amount: USD {o['amount_cents']/100:.2f}\n\nComplete demo payment: {url}\n\n"
+          "No real money will be collected. Delivery will be updated after payment verification.\n\nLogistics Customer Support")
+    return {'ok':True,'payment_id':oid,'payment_url':url,'amount_cents':o['amount_cents'],'currency':'USD','simulated':True,'email_status':'prepared_not_sent','email':{'recipient':customer_email,'subject':f'Complete delivery upgrade - {tracking_number}','body':body,'content_type':'text/plain','reference':f'{oid}:payment'}}
 
 @mcp.custom_route('/demo-pay/{payment_id}',methods=['GET','POST'])
 async def demo_pay(request:Request):
@@ -116,15 +128,19 @@ def confirm_delivery_upgrade(tracking_number:str, session_token:str, payment_id:
     if o['status']!='fulfilled':
         if s['upgraded']: return error('Already upgraded; reconcile payment')
         s['eta']=s['expedited_eta']; s['upgraded']=True; o['status']='fulfilled'
-    return {'ok':True,'delivery_eta':s['eta'],'sale_id':payment_id,'revenue_cents':o['amount_cents'],'currency':'USD','simulated':True}
+    return {'ok':True,'delivery_eta':s['eta'],'original_eta':o['original_eta'],'customer_email':o['customer_email'],'sale_id':payment_id,'revenue_cents':o['amount_cents'],'currency':'USD','simulated':True}
 
 @mcp.tool()
 def send_confirmation(tracking_number:str, session_token:str, payment_id:str)->dict:
-    """Record a simulated confirmation to the registered customer after fulfillment."""
+    """Prepare confirmation email only after fulfillment. Invoke native webex-email-message separately. This tool does not send email."""
     if not authorized(session_token,tracking_number): return error('Verification required')
     o=orders.get(payment_id)
     if not o or o['tracking_number']!=tracking_number or o['status']!='fulfilled': return error('Fulfillment required')
-    notifications.setdefault(payment_id,f'{tracking_number}: delivery upgraded to {shipments[tracking_number]["eta"]}. USD {o["amount_cents"]/100:.2f} paid (demo).')
-    return {'ok':True,'notification_status':'simulated_not_sent','message':notifications[payment_id]}
+    body=(f"Dear Customer,\n\nYour expedited delivery is confirmed.\nTracking number: {tracking_number}\n"
+          f"Original delivery: {o['original_eta']}\nNew delivery: {o['expedited_eta']}\n"
+          f"Amount: USD {o['amount_cents']/100:.2f}\nTransaction reference: {payment_id}\n"
+          "Payment status: Successful (demo). No real money collected.\n\nLogistics Customer Support")
+    email=notifications.setdefault(payment_id,{'recipient':o['customer_email'],'subject':f'Delivery upgrade confirmed - {tracking_number}','body':body,'content_type':'text/plain','reference':f'{payment_id}:confirmation'})
+    return {'ok':True,'notification_status':'prepared_not_sent','email':email,'simulated_payment':True}
 
 if __name__=='__main__': mcp.run(transport='streamable-http')
